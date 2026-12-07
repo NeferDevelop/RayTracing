@@ -1,4 +1,6 @@
 
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using UnityEngine;
 
 [RequireComponent(typeof(Camera))]
@@ -21,8 +23,20 @@ public class RayTracing : MonoBehaviour
 
     private Camera currentCamera;
     private RenderTexture target;
-
     private int kernelIndex;
+
+    // Data of one triangle passed to the GPU.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TriangleData
+    {
+        public Vector3 vertexA;
+        public Vector3 vertexB;
+        public Vector3 vertexC;
+        public Vector3 color;
+    }
+
+    private ComputeBuffer triangleBuffer;
+    private int triangleCount;
 
     private void OnEnable()
     {
@@ -64,6 +78,9 @@ public class RayTracing : MonoBehaviour
         // Initialize the output texture.
         InitRenderTexture(source.width, source.height);
 
+        // Collect polygonal geometry from the scene.
+        UpdateTriangleBuffer();
+
         rayTracingShader.SetInt("_Width", target.width);
         rayTracingShader.SetInt("_Height", target.height);
 
@@ -74,24 +91,20 @@ public class RayTracing : MonoBehaviour
 
         rayTracingShader.SetMatrix(
             "_CameraInverseProjection",
-            projectionMatrix.inverse
-        );
+            projectionMatrix.inverse);
 
         rayTracingShader.SetMatrix(
             "_CameraToWorld",
-            currentCamera.cameraToWorldMatrix
-        );
+            currentCamera.cameraToWorldMatrix);
 
         // Pass lighting parameters.
         rayTracingShader.SetVector(
             "_LightDirection",
-            directionalLight.transform.forward.normalized
-        );
+            directionalLight.transform.forward.normalized);
 
         rayTracingShader.SetFloat(
             "_LightIntensity",
-            directionalLight.intensity
-        );
+            directionalLight.intensity);
 
         rayTracingShader.SetVector("_Albedo", albedo);
 
@@ -102,10 +115,7 @@ public class RayTracing : MonoBehaviour
 
         // Bind textures required by the shader.
         rayTracingShader.SetTexture(
-            kernelIndex,
-            "_SkyboxTexture",
-            skyboxTexture
-        );
+            kernelIndex, "_SkyboxTexture", skyboxTexture);
 
         rayTracingShader.SetTexture(
             kernelIndex, "Result", target);
@@ -124,10 +134,95 @@ public class RayTracing : MonoBehaviour
             kernelIndex,
             threadGroupsX,
             threadGroupsY,
-            1
-        );
+            1);
 
         Graphics.Blit(target, destination);
+    }
+
+    // Collect triangles from all active MeshFilters.
+    private void UpdateTriangleBuffer()
+    {
+        MeshFilter[] meshFilters =
+            FindObjectsByType<MeshFilter>(
+                FindObjectsInactive.Exclude);
+
+        List<TriangleData> triangles =
+            new List<TriangleData>();
+
+        foreach (MeshFilter meshFilter in meshFilters)
+        {
+            Mesh mesh = meshFilter.sharedMesh;
+
+            if (mesh == null || !mesh.isReadable)
+                continue;
+
+            MeshRenderer meshRenderer =
+                meshFilter.GetComponent<MeshRenderer>();
+
+            if (meshRenderer != null && !meshRenderer.enabled)
+                continue;
+
+            Vector3[] vertices = mesh.vertices;
+            int[] indices = mesh.triangles;
+
+            Color materialColor = Color.white;
+
+            if (meshRenderer != null &&
+                meshRenderer.sharedMaterial != null &&
+                meshRenderer.sharedMaterial.HasProperty("_Color"))
+            {
+                materialColor =
+                    meshRenderer.sharedMaterial.color;
+            }
+
+            Vector3 triangleColor = new Vector3(
+                materialColor.r,
+                materialColor.g,
+                materialColor.b);
+
+            for (int i = 0; i < indices.Length; i += 3)
+            {
+                TriangleData triangle = new TriangleData();
+
+                triangle.vertexA =
+                    meshFilter.transform.TransformPoint(
+                        vertices[indices[i]]);
+
+                triangle.vertexB =
+                    meshFilter.transform.TransformPoint(
+                        vertices[indices[i + 1]]);
+
+                triangle.vertexC =
+                    meshFilter.transform.TransformPoint(
+                        vertices[indices[i + 2]]);
+
+                triangle.color = triangleColor;
+
+                triangles.Add(triangle);
+            }
+        }
+
+        triangleCount = triangles.Count;
+
+        // A buffer must contain at least one element.
+        if (triangleCount == 0)
+        {
+            triangles.Add(new TriangleData());
+        }
+
+        // Each triangle contains four Vector3 values.
+        const int stride = 48;
+
+        if (triangleBuffer == null ||
+            triangleBuffer.count != triangles.Count)
+        {
+            ReleaseTriangleBuffer();
+
+            triangleBuffer = new ComputeBuffer(
+                triangles.Count, stride);
+        }
+
+        triangleBuffer.SetData(triangles);
     }
 
     private void InitRenderTexture(int width, int height)
@@ -149,11 +244,19 @@ public class RayTracing : MonoBehaviour
             width,
             height,
             0,
-            RenderTextureFormat.ARGBFloat
-        );
+            RenderTextureFormat.ARGBFloat);
 
         target.enableRandomWrite = true;
         target.Create();
+    }
+
+    private void ReleaseTriangleBuffer()
+    {
+        if (triangleBuffer != null)
+        {
+            triangleBuffer.Release();
+            triangleBuffer = null;
+        }
     }
 
     private void OnDisable()
@@ -164,5 +267,7 @@ public class RayTracing : MonoBehaviour
             Destroy(target);
             target = null;
         }
+
+        ReleaseTriangleBuffer();
     }
 }
