@@ -20,6 +20,18 @@ float3 _Albedo;
 float _Specular;
 int _MaxReflections;
 
+// Polygonal geometry.
+struct TriangleData
+{
+    float3 vertexA;
+    float3 vertexB;
+    float3 vertexC;
+    float3 color;
+};
+
+StructuredBuffer<TriangleData> _Triangles;
+int _TriangleCount;
+
 static const float EPSILON = 0.001;
 
 
@@ -37,10 +49,7 @@ float3 SampleSkybox(float3 direction)
            3.14159265 + 0.5;
 
     return _SkyboxTexture.SampleLevel(
-        sampler_SkyboxTexture,
-        uv,
-        0
-    ).rgb;
+        sampler_SkyboxTexture, uv, 0).rgb;
 }
 
 
@@ -79,9 +88,76 @@ bool HitSphere(
     else
         return false;
 
-    float3 hitPoint = rayOrigin + hitDistance * rayDirection;
+    float3 hitPoint =
+        rayOrigin + hitDistance * rayDirection;
 
     normal = normalize(hitPoint - sphereCenter);
+
+    return true;
+}
+
+
+// Calculate the intersection between a ray and a triangle
+// using the Moller-Trumbore algorithm.
+bool HitTriangle(
+    float3 rayOrigin,
+    float3 rayDirection,
+    float3 vertexA,
+    float3 vertexB,
+    float3 vertexC,
+    out float hitDistance,
+    out float3 normal)
+{
+    hitDistance = 0.0;
+    normal = float3(0.0, 0.0, 0.0);
+
+    // Calculate triangle edges.
+    float3 edge1 = vertexB - vertexA;
+    float3 edge2 = vertexC - vertexA;
+
+    // Calculate the determinant.
+    float3 p = cross(rayDirection, edge2);
+    float determinant = dot(edge1, p);
+
+    // Check parallel rays and degenerate triangles.
+    if (abs(determinant) < EPSILON)
+        return false;
+
+    float inverseDeterminant = 1.0 / determinant;
+
+    // Calculate the vector from vertex A to ray origin.
+    float3 tVector = rayOrigin - vertexA;
+
+    // Calculate barycentric coordinate beta.
+    float beta = dot(tVector, p) * inverseDeterminant;
+
+    if (beta < 0.0 || beta > 1.0)
+        return false;
+
+    // Calculate the vector product for gamma.
+    float3 q = cross(tVector, edge1);
+
+    // Calculate barycentric coordinate gamma.
+    float gamma =
+        dot(rayDirection, q) * inverseDeterminant;
+
+    if (gamma < 0.0 || beta + gamma > 1.0)
+        return false;
+
+    // Calculate the distance to the intersection.
+    float t = dot(edge2, q) * inverseDeterminant;
+
+    if (t <= EPSILON)
+        return false;
+
+    // Calculate the triangle normal.
+    normal = normalize(cross(edge1, edge2));
+
+    // Orient the normal against the incoming ray.
+    if (dot(normal, rayDirection) > 0.0)
+        normal = -normal;
+
+    hitDistance = t;
 
     return true;
 }
@@ -106,12 +182,9 @@ bool FindClosestSphere(
 
     // Green sphere.
     if (HitSphere(
-        rayOrigin,
-        rayDirection,
+        rayOrigin, rayDirection,
         float3(0.0, 3.0, 0.0),
-        0.8,
-        hitDistance,
-        normal))
+        0.8, hitDistance, normal))
     {
         if (hitDistance < closestDistance)
         {
@@ -124,12 +197,9 @@ bool FindClosestSphere(
 
     // Blue sphere.
     if (HitSphere(
-        rayOrigin,
-        rayDirection,
+        rayOrigin, rayDirection,
         float3(0.0, 1.0, 0.0),
-        0.8,
-        hitDistance,
-        normal))
+        0.8, hitDistance, normal))
     {
         if (hitDistance < closestDistance)
         {
@@ -142,12 +212,9 @@ bool FindClosestSphere(
 
     // Red sphere.
     if (HitSphere(
-        rayOrigin,
-        rayDirection,
+        rayOrigin, rayDirection,
         float3(0.0, -1.0, 0.0),
-        0.8,
-        hitDistance,
-        normal))
+        0.8, hitDistance, normal))
     {
         if (hitDistance < closestDistance)
         {
@@ -162,7 +229,55 @@ bool FindClosestSphere(
 }
 
 
-// Check whether another sphere blocks the light.
+// Find the closest intersection with spheres or triangles.
+bool FindClosestObject(
+    float3 rayOrigin,
+    float3 rayDirection,
+    out float closestDistance,
+    out float3 closestNormal,
+    out float3 objectColor)
+{
+    bool hasHit = FindClosestSphere(
+        rayOrigin,
+        rayDirection,
+        closestDistance,
+        closestNormal,
+        objectColor
+    );
+
+    float hitDistance;
+    float3 normal;
+
+    // Check all triangles.
+    [loop]
+    for (int i = 0; i < _TriangleCount; i++)
+    {
+        TriangleData triData = _Triangles[i];
+
+        if (HitTriangle(
+            rayOrigin,
+            rayDirection,
+            triData.vertexA,
+            triData.vertexB,
+            triData.vertexC,
+            hitDistance,
+            normal))
+        {
+            if (hitDistance < closestDistance)
+            {
+                closestDistance = hitDistance;
+                closestNormal = normal;
+                objectColor = triData.color;
+                hasHit = true;
+            }
+        }
+    }
+
+    return hasHit;
+}
+
+
+// Check whether another object blocks the light.
 bool IsInShadow(
     float3 hitPoint,
     float3 normal,
@@ -172,41 +287,15 @@ bool IsInShadow(
 
     float hitDistance;
     float3 shadowNormal;
+    float3 objectColor;
 
-    if (HitSphere(
+    return FindClosestObject(
         shadowOrigin,
         lightDirection,
-        float3(0.0, 3.0, 0.0),
-        0.8,
         hitDistance,
-        shadowNormal))
-    {
-        return true;
-    }
-
-    if (HitSphere(
-        shadowOrigin,
-        lightDirection,
-        float3(0.0, 1.0, 0.0),
-        0.8,
-        hitDistance,
-        shadowNormal))
-    {
-        return true;
-    }
-
-    if (HitSphere(
-        shadowOrigin,
-        lightDirection,
-        float3(0.0, -1.0, 0.0),
-        0.8,
-        hitDistance,
-        shadowNormal))
-    {
-        return true;
-    }
-
-    return false;
+        shadowNormal,
+        objectColor
+    );
 }
 
 
@@ -219,72 +308,59 @@ float3 CalculateReflection(
     if (_MaxReflections <= 0 || _Specular <= 0.0)
         return float3(0.0, 0.0, 0.0);
 
-    // Initialize the reflected ray.
     float3 rayOrigin = hitPoint;
+
     float3 rayDirection = normalize(
         reflect(incomingDirection, normal)
     );
 
-    // Initialize the ray energy.
     float rayEnergy = _Specular;
 
     float3 reflectedColor = float3(0.0, 0.0, 0.0);
 
-    // Continue tracing while energy and reflection count allow it.
     [loop]
     for (int bounce = 0; bounce < _MaxReflections; bounce++)
     {
-        // Offset the ray origin to avoid self-intersection.
         rayOrigin += normal * EPSILON;
 
         float closestDistance;
         float3 closestNormal;
-        float3 sphereColor;
+        float3 objectColor;
 
-        // Find the closest sphere along the reflected ray.
-        bool hasHit = FindClosestSphere(
+        bool hasHit = FindClosestObject(
             rayOrigin,
             rayDirection,
             closestDistance,
             closestNormal,
-            sphereColor
+            objectColor
         );
 
-        // If no sphere is hit, the ray reaches the skybox.
         if (!hasHit)
         {
-            reflectedColor = SampleSkybox(rayDirection) * rayEnergy;
+            reflectedColor =
+                SampleSkybox(rayDirection) * rayEnergy;
 
-            // The ray energy becomes zero after reaching the skybox.
             rayEnergy = 0.0;
-
             break;
         }
 
-        // Transfer the color of the hit sphere to the reflected ray.
-        reflectedColor = sphereColor * rayEnergy;
+        reflectedColor = objectColor * rayEnergy;
 
-        // Stop if the maximum number of reflections is reached.
         if (bounce == _MaxReflections - 1)
             break;
 
-        // Reduce the ray energy for the next reflection.
         rayEnergy *= _Specular;
 
-        // Stop if the remaining energy is negligible.
         if (rayEnergy <= EPSILON)
             break;
 
-        // Calculate the next intersection point.
         float3 nextHitPoint =
             rayOrigin + closestDistance * rayDirection;
 
-        // Calculate the next reflected direction.
         rayDirection = normalize(
             reflect(rayDirection, closestNormal)
         );
 
-        // Update the ray origin and surface normal.
         rayOrigin = nextHitPoint;
         normal = closestNormal;
     }
@@ -297,7 +373,6 @@ float3 CalculateReflection(
 [numthreads(8, 8, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)
 {
-    // Ignore threads outside the image boundaries.
     if ((int)id.x >= _Width || (int)id.y >= _Height)
         return;
 
@@ -316,7 +391,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 
     viewPosition.xyz /= viewPosition.w;
 
-    // Calculate the primary ray direction in world space.
+    // Calculate the primary ray direction.
     float3 rayDirection = normalize(
         mul(
             (float3x3)_CameraToWorld,
@@ -325,36 +400,33 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     );
 
     // Calculate the primary ray origin.
-    float3 rayOrigin =
-        mul(
-            _CameraToWorld,
-            float4(0.0, 0.0, 0.0, 1.0)
-        ).xyz;
+    float3 rayOrigin = mul(
+        _CameraToWorld,
+        float4(0.0, 0.0, 0.0, 1.0)
+    ).xyz;
 
-    // Get the original pixel color.
     float3 pixelColor = Source.Load(int3(id.xy, 0)).rgb;
 
     float closestDistance;
     float3 bestNormal;
-    float3 sphereColor;
+    float3 objectColor;
 
-    // Find the closest intersection with a sphere.
-    bool hasHit = FindClosestSphere(
+    // Find the closest sphere or triangle.
+    bool hasHit = FindClosestObject(
         rayOrigin,
         rayDirection,
         closestDistance,
         bestNormal,
-        sphereColor
+        objectColor
     );
 
     if (hasHit)
     {
-        // Calculate the primary intersection point.
         float3 bestHitPoint =
             rayOrigin + closestDistance * rayDirection;
 
-        // Calculate the direction towards the light source.
-        float3 lightDirection = -normalize(_LightDirection);
+        float3 lightDirection =
+            -normalize(_LightDirection);
 
         // Calculate direct illumination.
         float lightFactor = saturate(
@@ -365,7 +437,6 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 
         if (lightFactor > 0.0)
         {
-            // Check whether the intersection point is in shadow.
             bool shadow = IsInShadow(
                 bestHitPoint,
                 bestNormal,
@@ -377,24 +448,23 @@ void CSMain(uint3 id : SV_DispatchThreadID)
                 directColor =
                     lightFactor *
                     _LightIntensity *
-                    sphereColor *
+                    objectColor *
                     _Albedo;
             }
         }
 
-        // Calculate the contribution of reflected rays.
+        // Calculate reflected rays.
         float3 reflectedColor = CalculateReflection(
             bestHitPoint,
             bestNormal,
             rayDirection
         );
 
-        // Combine direct illumination and reflections.
         pixelColor =
             directColor * (1.0 - _Specular) +
             reflectedColor;
     }
 
-    // Write the final pixel color.
     Result[id.xy] = float4(saturate(pixelColor), 1.0);
 }
+
