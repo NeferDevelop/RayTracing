@@ -38,22 +38,21 @@ public class RayTracing : MonoBehaviour
         kernelIndex = rayTracingShader.FindKernel("CSMain");
     }
 
-    private void OnRenderImage(RenderTexture source, RenderTexture destination)
+    private void OnRenderImage(
+        RenderTexture source,
+        RenderTexture destination)
     {
-        if (rayTracingShader == null || directionalLight == null)
+        if (rayTracingShader == null ||
+            directionalLight == null ||
+            skyboxMaterial == null)
         {
             Graphics.Blit(source, destination);
             return;
         }
 
-        if (skyboxMaterial == null)
-        {
-            Debug.LogError("Skybox Material is not assigned!");
-            Graphics.Blit(source, destination);
-            return;
-        }
-
-        Texture skyboxTexture = skyboxMaterial.GetTexture("_MainTex");
+        // Get the skybox texture.
+        Texture skyboxTexture =
+            skyboxMaterial.GetTexture("_MainTex");
 
         if (skyboxTexture == null)
         {
@@ -62,13 +61,16 @@ public class RayTracing : MonoBehaviour
             return;
         }
 
+        // Initialize the output texture.
         InitRenderTexture(source.width, source.height);
 
         rayTracingShader.SetInt("_Width", target.width);
         rayTracingShader.SetInt("_Height", target.height);
 
+        // Pass camera matrices.
         Matrix4x4 projectionMatrix =
-            GL.GetGPUProjectionMatrix(currentCamera.projectionMatrix, true);
+            GL.GetGPUProjectionMatrix(
+                currentCamera.projectionMatrix, true);
 
         rayTracingShader.SetMatrix(
             "_CameraInverseProjection",
@@ -80,6 +82,7 @@ public class RayTracing : MonoBehaviour
             currentCamera.cameraToWorldMatrix
         );
 
+        // Pass lighting parameters.
         rayTracingShader.SetVector(
             "_LightDirection",
             directionalLight.transform.forward.normalized
@@ -92,20 +95,30 @@ public class RayTracing : MonoBehaviour
 
         rayTracingShader.SetVector("_Albedo", albedo);
 
+        // Pass reflection parameters.
         rayTracingShader.SetFloat("_Specular", specular);
-        rayTracingShader.SetInt("_MaxReflections", maxReflections);
+        rayTracingShader.SetInt(
+            "_MaxReflections", maxReflections);
 
+        // Bind textures required by the shader.
         rayTracingShader.SetTexture(
             kernelIndex,
             "_SkyboxTexture",
             skyboxTexture
         );
 
-        rayTracingShader.SetTexture(kernelIndex, "Result", target);
-        rayTracingShader.SetTexture(kernelIndex, "Source", source);
+        rayTracingShader.SetTexture(
+            kernelIndex, "Result", target);
 
-        int threadGroupsX = Mathf.CeilToInt(target.width / 8.0f);
-        int threadGroupsY = Mathf.CeilToInt(target.height / 8.0f);
+        rayTracingShader.SetTexture(
+            kernelIndex, "Source", source);
+
+        // Execute the compute shader.
+        int threadGroupsX =
+            Mathf.CeilToInt(target.width / 8.0f);
+
+        int threadGroupsY =
+            Mathf.CeilToInt(target.height / 8.0f);
 
         rayTracingShader.Dispatch(
             kernelIndex,
