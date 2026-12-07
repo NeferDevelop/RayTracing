@@ -4,13 +4,47 @@
 RWTexture2D<float4> Result;
 Texture2D<float4> Source;
 
+Texture2D<float4> _SkyboxTexture;
+SamplerState sampler_SkyboxTexture;
+
 int _Width;
 int _Height;
 
 float4x4 _CameraInverseProjection;
 float4x4 _CameraToWorld;
 
-// Ray-sphere intersection
+float3 _LightDirection;
+float _LightIntensity;
+float3 _Albedo;
+
+float _Specular;
+int _MaxReflections;
+
+static const float EPSILON = 0.001;
+
+
+// Sample the skybox using the ray direction.
+float3 SampleSkybox(float3 direction)
+{
+    direction = normalize(direction);
+
+    float2 uv;
+
+    uv.x = atan2(direction.z, direction.x) /
+           (2.0 * 3.14159265) + 0.5;
+
+    uv.y = asin(clamp(direction.y, -1.0, 1.0)) /
+           3.14159265 + 0.5;
+
+    return _SkyboxTexture.SampleLevel(
+        sampler_SkyboxTexture,
+        uv,
+        0
+    ).rgb;
+}
+
+
+// Calculate the intersection between a ray and a sphere.
 bool HitSphere(
     float3 rayOrigin,
     float3 rayDirection,
@@ -38,9 +72,9 @@ bool HitSphere(
     float t0 = (-b - sqrtD) / (2.0 * a);
     float t1 = (-b + sqrtD) / (2.0 * a);
 
-    if (t0 > 0.001)
+    if (t0 > EPSILON)
         hitDistance = t0;
-    else if (t1 > 0.001)
+    else if (t1 > EPSILON)
         hitDistance = t1;
     else
         return false;
@@ -52,46 +86,25 @@ bool HitSphere(
     return true;
 }
 
-[numthreads(8, 8, 1)]
-void CSMain(uint3 id : SV_DispatchThreadID)
+
+// Find the closest sphere intersected by a ray.
+bool FindClosestSphere(
+    float3 rayOrigin,
+    float3 rayDirection,
+    out float closestDistance,
+    out float3 closestNormal,
+    out float3 sphereColor)
 {
-    // Check pixel boundaries
-    if ((int)id.x >= _Width || (int)id.y >= _Height)
-        return;
-
-    // Convert pixel coordinates to normalized device coordinates
-    float2 uv = (float2(id.xy) + 0.5) /
-                float2(_Width, _Height);
-
-    float2 ndc = uv * 2.0 - 1.0;
-
-    // Build ray direction in camera space
-    float4 clipPosition = float4(ndc, 1.0, 1.0);
-
-    float4 viewPosition =
-        mul(_CameraInverseProjection, clipPosition);
-
-    viewPosition.xyz /= viewPosition.w;
-
-    // Transform ray direction into world space
-    float3 rayDirection = normalize(
-        mul((float3x3)_CameraToWorld,
-            normalize(viewPosition.xyz))
-    );
-
-    // Get camera position in world space
-    float3 rayOrigin =
-        mul(_CameraToWorld, float4(0.0, 0.0, 0.0, 1.0)).xyz;
-
-    // Set background color
-    float3 pixelColor = Source.Load(int3(id.xy, 0)).rgb;
-
-    float closestDistance = 1e20;
+    closestDistance = 1e20;
+    closestNormal = float3(0.0, 0.0, 0.0);
+    sphereColor = float3(0.0, 0.0, 0.0);
 
     float hitDistance;
     float3 normal;
 
-    // Green sphere
+    bool hasHit = false;
+
+    // Green sphere.
     if (HitSphere(
         rayOrigin,
         rayDirection,
@@ -103,11 +116,13 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         if (hitDistance < closestDistance)
         {
             closestDistance = hitDistance;
-            pixelColor = float3(0.0, 1.0, 0.0);
+            closestNormal = normal;
+            sphereColor = float3(0.0, 1.0, 0.0);
+            hasHit = true;
         }
     }
 
-    // Blue sphere
+    // Blue sphere.
     if (HitSphere(
         rayOrigin,
         rayDirection,
@@ -119,11 +134,13 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         if (hitDistance < closestDistance)
         {
             closestDistance = hitDistance;
-            pixelColor = float3(0.0, 0.0, 1.0);
+            closestNormal = normal;
+            sphereColor = float3(0.0, 0.0, 1.0);
+            hasHit = true;
         }
     }
 
-    // Red sphere
+    // Red sphere.
     if (HitSphere(
         rayOrigin,
         rayDirection,
@@ -135,10 +152,249 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         if (hitDistance < closestDistance)
         {
             closestDistance = hitDistance;
-            pixelColor = float3(1.0, 0.0, 0.0);
+            closestNormal = normal;
+            sphereColor = float3(1.0, 0.0, 0.0);
+            hasHit = true;
         }
     }
 
-    // Write final pixel color
-    Result[id.xy] = float4(pixelColor, 1.0);
+    return hasHit;
+}
+
+
+// Check whether another sphere blocks the light.
+bool IsInShadow(
+    float3 hitPoint,
+    float3 normal,
+    float3 lightDirection)
+{
+    float3 shadowOrigin = hitPoint + normal * EPSILON;
+
+    float hitDistance;
+    float3 shadowNormal;
+
+    if (HitSphere(
+        shadowOrigin,
+        lightDirection,
+        float3(0.0, 3.0, 0.0),
+        0.8,
+        hitDistance,
+        shadowNormal))
+    {
+        return true;
+    }
+
+    if (HitSphere(
+        shadowOrigin,
+        lightDirection,
+        float3(0.0, 1.0, 0.0),
+        0.8,
+        hitDistance,
+        shadowNormal))
+    {
+        return true;
+    }
+
+    if (HitSphere(
+        shadowOrigin,
+        lightDirection,
+        float3(0.0, -1.0, 0.0),
+        0.8,
+        hitDistance,
+        shadowNormal))
+    {
+        return true;
+    }
+
+    return false;
+}
+
+
+// Trace reflected rays and calculate their contribution.
+float3 CalculateReflection(
+    float3 hitPoint,
+    float3 normal,
+    float3 incomingDirection)
+{
+    if (_MaxReflections <= 0 || _Specular <= 0.0)
+        return float3(0.0, 0.0, 0.0);
+
+    // Initialize the reflected ray.
+    float3 rayOrigin = hitPoint;
+    float3 rayDirection = normalize(
+        reflect(incomingDirection, normal)
+    );
+
+    // Initialize the ray energy.
+    float rayEnergy = _Specular;
+
+    float3 reflectedColor = float3(0.0, 0.0, 0.0);
+
+    // Continue tracing while energy and reflection count allow it.
+    [loop]
+    for (int bounce = 0; bounce < _MaxReflections; bounce++)
+    {
+        // Offset the ray origin to avoid self-intersection.
+        rayOrigin += normal * EPSILON;
+
+        float closestDistance;
+        float3 closestNormal;
+        float3 sphereColor;
+
+        // Find the closest sphere along the reflected ray.
+        bool hasHit = FindClosestSphere(
+            rayOrigin,
+            rayDirection,
+            closestDistance,
+            closestNormal,
+            sphereColor
+        );
+
+        // If no sphere is hit, the ray reaches the skybox.
+        if (!hasHit)
+        {
+            reflectedColor = SampleSkybox(rayDirection) * rayEnergy;
+
+            // The ray energy becomes zero after reaching the skybox.
+            rayEnergy = 0.0;
+
+            break;
+        }
+
+        // Transfer the color of the hit sphere to the reflected ray.
+        reflectedColor = sphereColor * rayEnergy;
+
+        // Stop if the maximum number of reflections is reached.
+        if (bounce == _MaxReflections - 1)
+            break;
+
+        // Reduce the ray energy for the next reflection.
+        rayEnergy *= _Specular;
+
+        // Stop if the remaining energy is negligible.
+        if (rayEnergy <= EPSILON)
+            break;
+
+        // Calculate the next intersection point.
+        float3 nextHitPoint =
+            rayOrigin + closestDistance * rayDirection;
+
+        // Calculate the next reflected direction.
+        rayDirection = normalize(
+            reflect(rayDirection, closestNormal)
+        );
+
+        // Update the ray origin and surface normal.
+        rayOrigin = nextHitPoint;
+        normal = closestNormal;
+    }
+
+    return reflectedColor;
+}
+
+
+// Main compute shader kernel.
+[numthreads(8, 8, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    // Ignore threads outside the image boundaries.
+    if ((int)id.x >= _Width || (int)id.y >= _Height)
+        return;
+
+    // Calculate normalized pixel coordinates.
+    float2 uv = (float2(id.xy) + 0.5) /
+                float2(_Width, _Height);
+
+    float2 ndc = uv * 2.0 - 1.0;
+    ndc.y = -ndc.y;
+
+    // Convert pixel coordinates into camera space.
+    float4 clipPosition = float4(ndc, 1.0, 1.0);
+
+    float4 viewPosition =
+        mul(_CameraInverseProjection, clipPosition);
+
+    viewPosition.xyz /= viewPosition.w;
+
+    // Calculate the primary ray direction in world space.
+    float3 rayDirection = normalize(
+        mul(
+            (float3x3)_CameraToWorld,
+            normalize(viewPosition.xyz)
+        )
+    );
+
+    // Calculate the primary ray origin.
+    float3 rayOrigin =
+        mul(
+            _CameraToWorld,
+            float4(0.0, 0.0, 0.0, 1.0)
+        ).xyz;
+
+    // Get the original pixel color.
+    float3 pixelColor = Source.Load(int3(id.xy, 0)).rgb;
+
+    float closestDistance;
+    float3 bestNormal;
+    float3 sphereColor;
+
+    // Find the closest intersection with a sphere.
+    bool hasHit = FindClosestSphere(
+        rayOrigin,
+        rayDirection,
+        closestDistance,
+        bestNormal,
+        sphereColor
+    );
+
+    if (hasHit)
+    {
+        // Calculate the primary intersection point.
+        float3 bestHitPoint =
+            rayOrigin + closestDistance * rayDirection;
+
+        // Calculate the direction towards the light source.
+        float3 lightDirection = -normalize(_LightDirection);
+
+        // Calculate direct illumination.
+        float lightFactor = saturate(
+            dot(bestNormal, lightDirection)
+        );
+
+        float3 directColor = float3(0.0, 0.0, 0.0);
+
+        if (lightFactor > 0.0)
+        {
+            // Check whether the intersection point is in shadow.
+            bool shadow = IsInShadow(
+                bestHitPoint,
+                bestNormal,
+                lightDirection
+            );
+
+            if (!shadow)
+            {
+                directColor =
+                    lightFactor *
+                    _LightIntensity *
+                    sphereColor *
+                    _Albedo;
+            }
+        }
+
+        // Calculate the contribution of reflected rays.
+        float3 reflectedColor = CalculateReflection(
+            bestHitPoint,
+            bestNormal,
+            rayDirection
+        );
+
+        // Combine direct illumination and reflections.
+        pixelColor =
+            directColor * (1.0 - _Specular) +
+            reflectedColor;
+    }
+
+    // Write the final pixel color.
+    Result[id.xy] = float4(saturate(pixelColor), 1.0);
 }

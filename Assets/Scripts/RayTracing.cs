@@ -6,6 +6,18 @@ public class RayTracing : MonoBehaviour
 {
     [Header("Ray Tracing Settings")]
     public ComputeShader rayTracingShader;
+    public Material skyboxMaterial;
+
+    [Header("Lighting Settings")]
+    public Light directionalLight;
+    public Vector3 albedo = Vector3.one;
+
+    [Header("Reflection Settings")]
+    [Range(0.0f, 1.0f)]
+    public float specular = 0.8f;
+
+    [Range(1, 10)]
+    public int maxReflections = 3;
 
     private Camera currentCamera;
     private RenderTexture target;
@@ -28,8 +40,24 @@ public class RayTracing : MonoBehaviour
 
     private void OnRenderImage(RenderTexture source, RenderTexture destination)
     {
-        if (rayTracingShader == null)
+        if (rayTracingShader == null || directionalLight == null)
         {
+            Graphics.Blit(source, destination);
+            return;
+        }
+
+        if (skyboxMaterial == null)
+        {
+            Debug.LogError("Skybox Material is not assigned!");
+            Graphics.Blit(source, destination);
+            return;
+        }
+
+        Texture skyboxTexture = skyboxMaterial.GetTexture("_MainTex");
+
+        if (skyboxTexture == null)
+        {
+            Debug.LogError("Skybox texture is not assigned!");
             Graphics.Blit(source, destination);
             return;
         }
@@ -50,6 +78,27 @@ public class RayTracing : MonoBehaviour
         rayTracingShader.SetMatrix(
             "_CameraToWorld",
             currentCamera.cameraToWorldMatrix
+        );
+
+        rayTracingShader.SetVector(
+            "_LightDirection",
+            directionalLight.transform.forward.normalized
+        );
+
+        rayTracingShader.SetFloat(
+            "_LightIntensity",
+            directionalLight.intensity
+        );
+
+        rayTracingShader.SetVector("_Albedo", albedo);
+
+        rayTracingShader.SetFloat("_Specular", specular);
+        rayTracingShader.SetInt("_MaxReflections", maxReflections);
+
+        rayTracingShader.SetTexture(
+            kernelIndex,
+            "_SkyboxTexture",
+            skyboxTexture
         );
 
         rayTracingShader.SetTexture(kernelIndex, "Result", target);
