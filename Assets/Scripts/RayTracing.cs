@@ -64,6 +64,7 @@ public class RayTracing : MonoBehaviour
             return;
         }
 
+        // Get the skybox texture.
         Texture skyboxTexture =
             skyboxMaterial.GetTexture("_MainTex");
 
@@ -74,6 +75,7 @@ public class RayTracing : MonoBehaviour
             return;
         }
 
+        // Initialize the output texture.
         InitRenderTexture(source.width, source.height);
 
         // Collect polygonal geometry from the scene.
@@ -82,6 +84,7 @@ public class RayTracing : MonoBehaviour
         rayTracingShader.SetInt("_Width", target.width);
         rayTracingShader.SetInt("_Height", target.height);
 
+        // Pass camera matrices.
         Matrix4x4 projectionMatrix =
             GL.GetGPUProjectionMatrix(
                 currentCamera.projectionMatrix, true);
@@ -94,7 +97,7 @@ public class RayTracing : MonoBehaviour
             "_CameraToWorld",
             currentCamera.cameraToWorldMatrix);
 
-        // Lighting parameters.
+        // Pass lighting parameters.
         rayTracingShader.SetVector(
             "_LightDirection",
             directionalLight.transform.forward.normalized);
@@ -105,19 +108,12 @@ public class RayTracing : MonoBehaviour
 
         rayTracingShader.SetVector("_Albedo", albedo);
 
-        // Reflection parameters.
+        // Pass reflection parameters.
         rayTracingShader.SetFloat("_Specular", specular);
         rayTracingShader.SetInt(
             "_MaxReflections", maxReflections);
 
-        // Bind polygonal geometry.
-        rayTracingShader.SetBuffer(
-            kernelIndex, "_Triangles", triangleBuffer);
-
-        rayTracingShader.SetInt(
-            "_TriangleCount", triangleCount);
-
-        // Bind textures.
+        // Bind textures required by the shader.
         rayTracingShader.SetTexture(
             kernelIndex, "_SkyboxTexture", skyboxTexture);
 
@@ -127,6 +123,7 @@ public class RayTracing : MonoBehaviour
         rayTracingShader.SetTexture(
             kernelIndex, "Source", source);
 
+        // Execute the compute shader.
         int threadGroupsX =
             Mathf.CeilToInt(target.width / 8.0f);
 
